@@ -41,3 +41,29 @@ jobs:
           GOOS=${TARGET%/*} GOARCH=${TARGET#*/} go vet ./...
         env:
           TARGET: ${{ matrix.target }}
+
+  # Checks the proofs in lean/, then compares the Go code with the Lean model.
+  lean:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+      # elan installs the toolchain that lean/lean-toolchain names.
+      - name: install elan
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/elan.tar.gz" "https://github.com/leanprover/elan/releases/download/$ELAN_VERSION/elan-x86_64-unknown-linux-gnu.tar.gz"
+          echo "$ELAN_SHA256  $RUNNER_TEMP/elan.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/elan.tar.gz" -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/elan-init" -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+        env:
+          ELAN_VERSION: v4.5.0
+          ELAN_SHA256: 797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd5e4
+      # --wfail turns warnings into errors, and an unfinished proof is a warning.
+      - run: lake build --wfail
+        working-directory: lean
+      - run: go test -count=1 -v ./lean/difftest
+        env:
+          OSC7501_ORACLE: ${{ github.workspace }}/lean/.lake/build/bin/oracle
