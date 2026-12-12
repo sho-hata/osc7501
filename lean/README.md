@@ -37,16 +37,18 @@ theorems to it.
 | A malformed `id` never falls back to the root | `parse_target` | `Parse` |
 | `kind` only with `blocked`; `progress` is 0 to 100, only with `working` or `blocked`; `app` inside its set | `parse_content` | `Parse` |
 | An `app` outside its set is absent | `parse_app_outside_set` | `Parse` |
+| `title` and `msg` are UTF-8 without control characters, up to 192 and 2048 bytes | `checkText_iff`, `parse_text` | `Parse` |
+| Bad base64 or text with a control character discards the report whole | `parse_discards_text` | `Parse` |
 
 ## Choices where the specification is silent
 
-- Those for `Parse` are listed at the top of `Osc7501/Parse.lean`.
+- Those for `Parse` are listed at the top of `Osc7501/Parse.lean` and `Osc7501/Text.lean`.
 - The root record is an ancestor of every other record, so `app` is inherited from it.
 - `idle` records survive process exit and a new prompt. The specification says a terminal MAY drop them.
 
 ## Not covered
 
-- Base64 in `Parse`: decoding, the decoded limits, UTF-8 and control characters. The test only sends text that decodes.
+- A proof that the base64 decoder inverts an encoder. It is checked against the RFC 4648 vectors and Go's `encoding/base64`.
 - The other keys of a `clear` report, which the test does not compare
 - `Encode`, `IsQuery`, `ParseReply` and `Support.Encode`
 - `Detect`, which depends on the operating system

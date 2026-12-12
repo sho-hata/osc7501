@@ -22,4 +22,4 @@ open Osc7501 Store Parse
   length_le_cap find_set_self mem_set_of_not_overflows overflow_evicts_oldest
   mem_clear clear_root mem_endActive reset_entries app_eq_some_iff
   lastValue_eq_some parse_ignores parse_discards parse_target parse_content
-  parse_app_outside_set
+  parse_app_outside_set checkText_iff parse_text parse_discards_text

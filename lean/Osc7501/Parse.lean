@@ -1,18 +1,20 @@
 import Osc7501.Store
+import Osc7501.Text
 
 /-!
 # Parsing a report
 
 Model of how a terminal reads the bytes after `7501;` (revision 0.4), and
-proofs about it. Base64 is not modelled yet: `title` and `msg` hold the
-encoded value, checked only against the value set and the encoded limit.
+proofs about it. `Osc7501/Text.lean` has the rules for `title` and `msg`.
 
 Choices where the specification is silent or unclear:
 
 - a malformed `id` value discards the report, even if another `id` follows
 - an `app` over 32 bytes discards the report, as a broken limit; any other
   `app` outside its set is absent
-- an earlier value of a repeated key still has to keep the limits
+- an earlier value of a repeated key still has to keep the limits on the wire,
+  but only the last `title` and `msg` are decoded
+- an empty `title` or `msg` is absent
 - a malformed pair is skipped before its limits are checked
 - `progress` is 1 to 3 digits, so leading zeros are accepted up to that length
 -/
@@ -87,13 +89,19 @@ def percentOf (v : Bytes) : Option Nat :=
     if n ≤ 100 then some n else none
   else none
 
-def content (ps : List (Bytes × Bytes)) (st : State) : Content where
+/-- The decoded text of a key, `some none` when absent. `none` discards the report. -/
+def textOf (k : Bytes) (max : Nat) (ps : List (Bytes × Bytes)) : Option (Option Bytes) :=
+  match lastValue k ps with
+  | none | some [] => some none
+  | some v => (decodeText max v).map some
+
+def content (ps : List (Bytes × Bytes)) (st : State) (title msg : Option Bytes) : Content where
   state := st
   kind := if st = .blocked then (lastValue kKind ps).bind kindOf else none
   progress := if st.active then (lastValue kProgress ps).bind percentOf else none
   app := (lastValue kApp ps).filter fun v => decide (IsApp v)
-  title := (lastValue kTitle ps).filter fun v => !v.isEmpty
-  msg := (lastValue kMsg ps).filter fun v => !v.isEmpty
+  title := title
+  msg := msg
 
 /-- No `id` is the root record. An `id` that is there has to match the grammar. -/
 def target (ps : List (Bytes × Bytes)) : Option Path :=
@@ -105,10 +113,11 @@ def parsePairs (all : List (Bytes × Bytes)) : Option Report :=
   if ∃ p ∈ all, Breaks p then none
   else
     let ps := all.filter fun p => decide (IsValue p.2)
-    (lastValue kState ps).bind fun v => (stateOf v).bind fun st => (target ps).map fun id =>
-      match st with
-      | none => .clear id
-      | some st => .set id (content ps st)
+    (lastValue kState ps).bind fun v => (stateOf v).bind fun st => (target ps).bind fun id =>
+      (textOf kTitle 192 ps).bind fun title => (textOf kMsg 2048 ps).map fun msg =>
+        match st with
+        | none => .clear id
+        | some st => .set id (content ps st title msg)
 
 /-- `ESC ] 7501 ;` and a one-byte terminator take 8 bytes of the 4096. -/
 def parse (params : Bytes) : Option Report :=
@@ -178,7 +187,7 @@ theorem parsePairs_inert {p : Bytes × Bytes} (h : Inert p) (a b : List (Bytes �
     · have hne : p.1 ≠ k := fun he => h.2 hv (he ▸ hk)
       simp [List.filter_append, hv, lastValue_append, lastValue, hne]
     · simp [List.filter_append, hv]
-  simp only [parsePairs, hb, target, content, hl kState (by simp [known]),
+  simp only [parsePairs, hb, target, content, textOf, hl kState (by simp [known]),
     hl kId (by simp [known]), hl kKind (by simp [known]), hl kProgress (by simp [known]),
     hl kApp (by simp [known]), hl kTitle (by simp [known]), hl kMsg (by simp [known])]
 
@@ -199,10 +208,11 @@ theorem parse_ignores {f : Bytes} (a b : Bytes) (hc : colon ∉ f)
 theorem parse_eq_some {params : Bytes} {r : Report} (h : parse params = some r) :
     params.length + 8 ≤ 4096 ∧ (∀ p ∈ pairs params, ¬ Breaks p) ∧
       ∃ ps, ps = (pairs params).filter (fun p => decide (IsValue p.2)) ∧
-      ∃ v st id, lastValue kState ps = some v ∧ stateOf v = some st ∧ target ps = some id ∧
+      ∃ v st id title msg, lastValue kState ps = some v ∧ stateOf v = some st ∧
+        target ps = some id ∧ textOf kTitle 192 ps = some title ∧ textOf kMsg 2048 ps = some msg ∧
         r = match st with
           | none => .clear id
-          | some st => .set id (content ps st) := by
+          | some st => .set id (content ps st title msg) := by
   unfold parse at h
   split at h
   · next hl =>
@@ -211,8 +221,9 @@ theorem parse_eq_some {params : Bytes} {r : Report} (h : parse params = some r) 
     · cases h
     · next hb =>
       simp only [Option.bind_eq_some_iff, Option.map_eq_some_iff] at h
-      obtain ⟨v, hv, st, hst, id, hid, hr⟩ := h
-      exact ⟨hl, fun p hp hbr => hb ⟨p, hp, hbr⟩, _, rfl, v, st, id, hv, hst, hid,
+      obtain ⟨v, hv, st, hst, id, hid, title, ht, msg, hm, hr⟩ := h
+      exact ⟨hl, fun p hp hbr => hb ⟨p, hp, hbr⟩, _, rfl, v, st, id, title, msg,
+        hv, hst, hid, ht, hm,
         by cases st <;> exact hr.symm⟩
   · cases h
 
@@ -235,7 +246,7 @@ a path that one of them spells in the grammar. It never falls back to the root. 
 theorem parse_target {params : Bytes} {r : Report} (h : parse params = some r) :
     (Report.target r = [] ∧ ∀ p ∈ pairs params, p.1 ≠ kId) ∨
       ∃ v, (kId, v) ∈ pairs params ∧ IsId v (Report.target r) := by
-  obtain ⟨_, hb, ps, hps, _, st, id, _, _, hid, hr⟩ := parse_eq_some h
+  obtain ⟨_, hb, ps, hps, _, st, id, _, _, _, _, hid, _, _, hr⟩ := parse_eq_some h
   have ht : Report.target r = id := by rw [hr]; cases st <;> rfl
   rw [ht]
   unfold target at hid
@@ -268,7 +279,7 @@ theorem parse_content {params : Bytes} {id : Path} {c : Content}
     (c.kind ≠ none → c.state = .blocked) ∧
       (∀ n, c.progress = some n → n ≤ 100 ∧ (c.state = .working ∨ c.state = .blocked)) ∧
       (∀ a, c.app = some a → IsApp a) := by
-  obtain ⟨_, _, ps, _, _, st, id', _, _, _, hr⟩ := parse_eq_some h
+  obtain ⟨_, _, ps, _, _, st, id', _, _, _, _, _, _, _, hr⟩ := parse_eq_some h
   cases st with
   | none => cases hr
   | some st =>
@@ -291,9 +302,57 @@ theorem parse_app_outside_set {params v : Bytes} {id : Path} {c : Content}
     (h : parse params = some (.set id c))
     (hv : lastValue kApp ((pairs params).filter fun p => decide (IsValue p.2)) = some v)
     (ha : ¬ IsApp v) : c.app = none := by
-  obtain ⟨_, _, ps, rfl, _, st, id', _, _, _, hr⟩ := parse_eq_some h
+  obtain ⟨_, _, ps, rfl, _, st, id', _, _, _, _, _, _, _, hr⟩ := parse_eq_some h
   cases st with
   | none => cases hr
   | some st => cases hr; simp [content, hv, ha]
+
+theorem textOf_isText {k : Bytes} {max : Nat} {ps : List (Bytes × Bytes)} {t : Bytes}
+    (h : textOf k max ps = some (some t)) : IsText max t := by
+  unfold textOf at h
+  split at h
+  · cases h
+  · cases h
+  · obtain ⟨t', ht, he⟩ := Option.map_eq_some_iff.1 h
+    cases he
+    exact decodeText_isText ht
+
+/-- PARSE-7: the `title` and `msg` of an accepted report are UTF-8 without control
+characters, within the decoded limits. -/
+theorem parse_text {params : Bytes} {id : Path} {c : Content}
+    (h : parse params = some (.set id c)) :
+    (∀ t, c.title = some t → IsText 192 t) ∧ (∀ t, c.msg = some t → IsText 2048 t) := by
+  obtain ⟨_, _, ps, _, _, st, id', title, msg, _, _, _, ht, hm, hr⟩ := parse_eq_some h
+  cases st with
+  | none => cases hr
+  | some st =>
+    cases hr
+    exact ⟨fun t he => textOf_isText (by rw [ht]; exact congrArg some he),
+      fun t he => textOf_isText (by rw [hm]; exact congrArg some he)⟩
+
+/-- PARSE-8: a `title` or `msg` that does not decode to such a text discards the report whole,
+even a `clear`. -/
+theorem parse_discards_text {params v : Bytes} {k : Bytes} {max : Nat}
+    (hk : (k = kTitle ∧ max = 192) ∨ (k = kMsg ∧ max = 2048))
+    (hv : lastValue k ((pairs params).filter fun p => decide (IsValue p.2)) = some v)
+    (hne : v ≠ []) (hd : ∀ t, decodeBase64 v = some t → ¬ IsText max t) :
+    parse params = none := by
+  have hn : textOf k max ((pairs params).filter fun p => decide (IsValue p.2)) = none := by
+    have : decodeText max v = none := by
+      cases h : decodeText max v with
+      | none => rfl
+      | some t => exact absurd (decodeText_isText h) (hd t (Option.filter_eq_some_iff.1 h).1)
+    unfold textOf
+    rw [hv]
+    cases v with
+    | nil => exact absurd rfl hne
+    | cons => simp [this]
+  cases hp : parse params with
+  | none => rfl
+  | some r =>
+    obtain ⟨_, _, ps, rfl, _, _, _, _, _, _, _, _, ht, hm, _⟩ := parse_eq_some hp
+    rcases hk with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
+    · rw [hn] at ht; cases ht
+    · rw [hn] at hm; cases hm
 
 end Osc7501.Parse

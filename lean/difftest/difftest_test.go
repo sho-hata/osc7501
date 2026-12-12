@@ -259,20 +259,34 @@ func TestStoreDefaultCap(t *testing.T) {
 	}
 }
 
-// encoded returns base64 of plain ASCII text, so that it always decodes to
-// text the specification allows. The model does not decode base64 yet, so
-// limit+1 is left out: 2049 bytes of msg fit the encoded limit without padding
-// and only break the decoded one.
+// encoded returns base64 of random text. The text may hold characters or bytes
+// the specification refuses, and the base64 may be damaged.
 func encoded(r *rand.Rand, limit int) string {
-	n := pick(r, 0, 1, 2, 3, 4, r.Intn(limit), limit-1, limit, r.Intn(limit), pick(r, 5, 6, limit+2, limit+3))
-	e := pick(r, base64.StdEncoding, base64.RawStdEncoding)
-	return e.EncodeToString([]byte(strings.Repeat("x", n)))
+	var b []byte
+	switch r.Intn(4) {
+	case 0: // around the limits
+		b = []byte(strings.Repeat("x", pick(r, limit-2, limit-1, limit, limit+1, limit+2, limit+3)))
+	default:
+		for range r.Intn(12) {
+			b = append(b, pick(r, "a", "é", "→", "😀", "\u00a0", "~", " ")...)
+		}
+		if r.Intn(4) == 0 {
+			b = append(b, pick(r, "\n", "\t", "\x00", "\x1b", "\x7f", "\u0080", "\u009f", // control characters
+				"\x9f", "\xff", "\xc3", "\xc0\x80", "\xe0\x80\x80", "\xed\xa0\x80", "\xf4\x90\x80\x80")...) // not UTF-8
+			b = append(b, pick(r, "", "z")...)
+		}
+	}
+	v := pick(r, base64.StdEncoding, base64.RawStdEncoding).EncodeToString(b)
+	if v != "" && r.Intn(6) == 0 {
+		i := r.Intn(len(v))
+		v = pick(r, v+"=", v[:len(v)-1], v[:i]+"="+v[i:], v[:i]+pick(r, "-", "_", "A", "/")+v[i+1:])
+	}
+	return v
 }
 
 // params returns the body of a report, mostly well formed, with the mistakes
 // the specification has a rule for.
 func params(r *rand.Rand) string {
-	text := false
 	fields := []string{"state=" + pick(r, "idle", "working", "done", "blocked", "error")}
 	for range r.Intn(7) {
 		k := pick(r, "state", "state", "id", "id", "kind", "kind", "progress", "progress", "app", "app", "app",
@@ -294,20 +308,15 @@ func params(r *rand.Rand) string {
 				string([]byte{'a', byte(r.Intn(256))}))
 		case "title", "msg":
 			v = encoded(r, map[string]int{"title": 192, "msg": 2048}[k])
-			text = text || v != ""
 		default:
 			v = pick(r, "", "1", "a=b", "@")
 		}
 		f := k + pick(r, "=", "=", "=", "=", "=", "=", "=", " = ", "\t=", "= ", "", "==") + v
-		if k == "title" || k == "msg" { // "title==" would add a "=" to the base64
-			f = k + "=" + v
-		}
 		fields = append(fields, pick(r, "", "", "", " ", "\t")+f)
 	}
 	r.Shuffle(len(fields), func(i, j int) { fields[i], fields[j] = fields[j], fields[i] })
 	s := []byte(strings.Join(fields, ":"))
-	// Changing a byte could break the base64, which the model would not see.
-	if !text && len(s) > 0 && r.Intn(4) == 0 {
+	if len(s) > 0 && r.Intn(4) == 0 {
 		s[r.Intn(len(s))] = byte(r.Intn(256))
 	}
 	return string(s)
@@ -325,30 +334,6 @@ func renderReport(t *testing.T, r osc7501.Report, err error) string {
 		percent(r.Progress), enc(r.App), enc(r.Title), enc(r.Msg))
 }
 
-// decodeModel decodes the base64 that the model leaves in title and msg.
-func decodeModel(t *testing.T, s string) string {
-	t.Helper()
-	f := strings.Split(s, ",")
-	if len(f) != 7 {
-		return s
-	}
-	for i := 5; i < 7; i++ {
-		if f[i] == "-" {
-			continue
-		}
-		v, err := hex.DecodeString(f[i])
-		if err != nil {
-			t.Fatal(err)
-		}
-		b, err := base64.RawStdEncoding.DecodeString(strings.TrimRight(string(v), "="))
-		if err != nil {
-			t.Fatalf("the generator made a value that is not base64: %q", v)
-		}
-		f[i] = enc(string(b))
-	}
-	return strings.Join(f, ",")
-}
-
 func TestParse(t *testing.T) {
 	o := start(t)
 	r := rand.New(rand.NewSource(4))
@@ -356,7 +341,7 @@ func TestParse(t *testing.T) {
 	check := func(in string) {
 		rep, err := osc7501.Parse([]byte(in))
 		got := renderReport(t, rep, err)
-		want := decodeModel(t, o.ask(t, "parse %s", enc(in)))
+		want := o.ask(t, "parse %s", enc(in))
 		word, _, _ := strings.Cut(want, " ")
 		kinds[word]++
 		if got != want {
@@ -369,6 +354,19 @@ func TestParse(t *testing.T) {
 		for _, f := range []string{"state=done:app=a%sb", "state=done:id=a%sb", "state=done:x%s=1:app=z",
 			"state=done:app=z:app=%s", "state=working:progress=1%s", "state=do%sne"} {
 			check(fmt.Sprintf(f, string([]byte{byte(c)})))
+		}
+	}
+	for c := range 0x300 { // every character around the control ranges
+		check("state=done:title=" + base64.StdEncoding.EncodeToString([]byte(string(rune(c)))))
+	}
+	for a := 0x78; a < 256; a++ { // every two bytes that could start or break UTF-8
+		for b := 0x78; b < 256; b++ {
+			check("state=done:msg=" + base64.StdEncoding.EncodeToString([]byte{byte(a), byte(b)}))
+		}
+	}
+	for c := range 256 { // every byte in each place of a group
+		for _, f := range []string{"%sQQQ", "Q%sQQ", "QQ%sQ", "QQQ%s", "Q%s", "QQ%s", "QQ%s=", "QUFBQ%s"} {
+			check("state=done:title=" + fmt.Sprintf(f, string([]byte{byte(c)})))
 		}
 	}
 	for n := 4080; n <= 4096; n++ { // the limit on the whole sequence
