@@ -1,0 +1,259 @@
+// Package difftest compares the Go implementation with the Lean model in
+// lean/. The tests are skipped unless OSC7501_ORACLE names the built oracle:
+//
+//	(cd lean && lake build)
+//	OSC7501_ORACLE=$PWD/lean/.lake/build/bin/oracle go test ./lean/difftest
+package difftest
+
+import (
+	"bufio"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"math/rand"
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+
+	"github.com/sho-hata/osc7501"
+)
+
+type oracle struct {
+	in  io.Writer
+	out *bufio.Reader
+}
+
+func start(t testing.TB) *oracle {
+	t.Helper()
+	path := os.Getenv("OSC7501_ORACLE")
+	if path == "" {
+		t.Skip("OSC7501_ORACLE is not set")
+	}
+	cmd := exec.Command(path)
+	cmd.Stderr = os.Stderr
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		in.Close()
+		if err := cmd.Wait(); err != nil {
+			t.Errorf("oracle: %v", err)
+		}
+	})
+	return &oracle{in: in, out: bufio.NewReader(out)}
+}
+
+func (o *oracle) ask(t testing.TB, format string, args ...any) string {
+	t.Helper()
+	if _, err := fmt.Fprintf(o.in, format+"\n", args...); err != nil {
+		t.Fatal(err)
+	}
+	line, err := o.out.ReadString('\n')
+	if err != nil {
+		t.Fatalf("oracle gave no answer to %q: %v", fmt.Sprintf(format, args...), err)
+	}
+	return strings.TrimSuffix(line, "\n")
+}
+
+func enc(s string) string {
+	if s == "" {
+		return "-"
+	}
+	return hex.EncodeToString([]byte(s))
+}
+
+func orDash(s string) string {
+	if s == "" {
+		return "-"
+	}
+	return s
+}
+
+func percent(p osc7501.Progress) string {
+	if n, ok := p.Value(); ok {
+		return fmt.Sprint(n)
+	}
+	return "-"
+}
+
+func bit(b bool) string {
+	if b {
+		return "1"
+	}
+	return "0"
+}
+
+func render(s *osc7501.Store) string {
+	var b strings.Builder
+	for _, r := range s.Records() {
+		fmt.Fprintf(&b, "%s,%s,%s,%s,%s,%s,%s;", enc(string(r.ID)), r.State,
+			orDash(string(r.Kind)), percent(r.Progress), enc(r.App), enc(r.Title), enc(r.Msg))
+	}
+	return b.String()
+}
+
+func pick[T any](r *rand.Rand, vs ...T) T { return vs[r.Intn(len(vs))] }
+
+// wildID returns a string near the edges of the id grammar, valid or not.
+func wildID(r *rand.Rand) string {
+	segs := make([]string, pick(r, 1, 2, 3, 4, 7, 8, 9))
+	for i := range segs {
+		b := make([]byte, pick(r, 1, 1, 2, 3, 15, 16, 31, 32, 33))
+		for j := range b {
+			b[j] = "azAZ09_.+-"[r.Intn(10)]
+		}
+		segs[i] = string(b)
+	}
+	s := []byte(strings.Join(segs, "/"))
+	switch r.Intn(4) {
+	case 0: // any byte anywhere
+		s[r.Intn(len(s))] = byte(r.Intn(256))
+	case 1: // a stray separator
+		i := r.Intn(len(s) + 1)
+		s = append(s[:i:i], append([]byte("/"), s[i:]...)...)
+	}
+	return string(s)
+}
+
+// smallID returns a valid id from a small tree, so that ids repeat and nest.
+// Siblings such as a, a.b and aa catch containment that ignores "/".
+func smallID(r *rand.Rand) string {
+	segs := make([]string, r.Intn(5))
+	for i := range segs {
+		segs[i] = pick(r, "a", "b", "aa", "a.b", "a-", "A", "0")
+	}
+	return strings.Join(segs, "/")
+}
+
+func TestIDValid(t *testing.T) {
+	o := start(t)
+	r := rand.New(rand.NewSource(1))
+	valid := 0
+	check := func(id string) {
+		got := bit(osc7501.ID(id).Valid())
+		if want := o.ask(t, "valid %s", enc(id)); got != want {
+			t.Errorf("ID(%q).Valid() = %s, model says %s", id, got, want)
+		}
+		if got == "1" {
+			valid++
+		}
+	}
+	check("")
+	for c := range 256 {
+		check(string([]byte{byte(c)}))
+	}
+	// 128 and 129 bytes, the total limit, without breaking any other limit.
+	s31, s32 := strings.Repeat("a", 31), strings.Repeat("a", 32)
+	check(strings.Join([]string{s31, s31, s31, s32}, "/"))
+	check(strings.Join([]string{s31, s31, s32, s32}, "/"))
+	const n = 20000
+	for range n {
+		check(wildID(r))
+	}
+	t.Logf("%d valid of %d", valid, n+259)
+}
+
+func TestIDContains(t *testing.T) {
+	o := start(t)
+	r := rand.New(rand.NewSource(2))
+	for range 50000 {
+		a, b := smallID(r), smallID(r)
+		got := bit(osc7501.ID(a).Contains(osc7501.ID(b)))
+		if want := o.ask(t, "contains %s %s", enc(a), enc(b)); got != want {
+			t.Errorf("ID(%q).Contains(%q) = %s, model says %s", a, b, got, want)
+		}
+	}
+}
+
+// runStore applies steps random operations and compares every record after
+// each one. It returns how many reports ran into the cap.
+func runStore(t *testing.T, o *oracle, r *rand.Rand, limit, steps int, id func() string) (evictions int) {
+	t.Helper()
+	var log []string
+	ask := func(format string, args ...any) string {
+		log = append(log, fmt.Sprintf(format, args...))
+		return o.ask(t, "%s", log[len(log)-1])
+	}
+	s := osc7501.NewStore(limit)
+	want := ask("new %d", limit)
+	for range steps {
+		switch n := r.Intn(200); {
+		case n == 0:
+			s.Reset()
+			want = ask("reset")
+		case n == 1:
+			s.EndActive()
+			want = ask("end")
+		case n < 6:
+			id := id()
+			s.Apply(osc7501.Report{State: osc7501.Clear, ID: osc7501.ID(id)})
+			want = ask("clear %s", enc(id))
+		default:
+			rep := osc7501.Report{
+				State: pick(r, osc7501.Idle, osc7501.Working, osc7501.Done, osc7501.Blocked, osc7501.Error),
+				ID:    osc7501.ID(id()),
+				App:   pick(r, "", "", "", "cargo", "deploy", "x"),
+				Title: pick(r, "", "Build", "→"),
+				Msg:   pick(r, "", "Apply?"),
+			}
+			if rep.State == osc7501.Blocked {
+				rep.Kind = pick(r, "", osc7501.Permission, osc7501.Question, osc7501.Auth)
+			}
+			if rep.State == osc7501.Blocked || rep.State == osc7501.Working {
+				rep.Progress = pick(r, osc7501.Progress{}, osc7501.Percent(r.Intn(101)))
+			}
+			if _, ok := s.Get(rep.ID); !ok && len(s.Records()) == max(limit, osc7501.MinRecords) {
+				evictions++
+			}
+			s.Apply(rep)
+			want = ask("set %s %s %s %s %s %s %s", rep.State, enc(string(rep.ID)),
+				orDash(string(rep.Kind)), percent(rep.Progress), enc(rep.App), enc(rep.Title), enc(rep.Msg))
+		}
+		if got := render(s); got != want {
+			t.Fatalf("records differ\n   go %s\nmodel %s\nafter\n%s", got, want, strings.Join(log, "\n"))
+		}
+	}
+	return evictions
+}
+
+func TestStore(t *testing.T) {
+	o := start(t)
+	r := rand.New(rand.NewSource(3))
+	for range 100 {
+		runStore(t, o, r, pick(r, 0, 1, 64), 200, func() string { return smallID(r) })
+	}
+	// Enough distinct ids to fill the store between two clears of the root.
+	evictions := 0
+	for range 20 {
+		evictions += runStore(t, o, r, pick(r, 1, 64, 70), 400, func() string {
+			return fmt.Sprintf("%s/%d", pick(r, "a", "b", "a/c"), r.Intn(60))
+		})
+	}
+	if evictions == 0 {
+		t.Error("no report reached the cap; the generator is too weak")
+	}
+	t.Logf("%d evictions", evictions)
+}
+
+// The default cap is 256.
+func TestStoreDefaultCap(t *testing.T) {
+	o := start(t)
+	s := osc7501.NewStore(0)
+	o.ask(t, "new 0")
+	for i := range 300 {
+		id := fmt.Sprint(i)
+		s.Apply(osc7501.Report{State: osc7501.Idle, ID: osc7501.ID(id)})
+		if got, want := render(s), o.ask(t, "set idle %s - - - - -", enc(id)); got != want {
+			t.Fatalf("after %d reports\n   go %s\nmodel %s", i+1, got, want)
+		}
+	}
+}

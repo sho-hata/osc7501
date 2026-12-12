@@ -1,0 +1,44 @@
+# Lean model of OSC 7501
+
+A specification and an executable model of revision 0.4 (2026-10-10), with
+proofs that the model obeys the specification, and a differential test that
+compares the Go package with the model.
+
+The proofs are about the model, not about the Go code. That the Go code
+agrees with the model is tested, not proved.
+
+```sh
+(cd lean && lake build)    # checks every proof; needs elan
+OSC7501_ORACLE=$PWD/lean/.lake/build/bin/oracle go test ./lean/difftest
+```
+
+Without `OSC7501_ORACLE` the Go tests are skipped. `Osc7501/Audit.lean` fails
+the build if a listed theorem uses `sorry` or a non-standard axiom, so add new
+theorems to it.
+
+## Rules covered
+
+| Rule | Theorem | Go code compared |
+|---|---|---|
+| Id grammar; 128 bytes, 32 per segment, 8 levels | `parseId_eq_some_iff` | `ID.Valid` |
+| `/` makes a parent and a child | `containsBytes_iff` | `ID.Contains` |
+| The cap holds and is at least 64 | `length_le_cap` | `NewStore`, `Store.Apply` |
+| A report replaces its record completely | `find_set_self` | `Store.Apply` |
+| A report below the cap leaves other records alone | `mem_set_of_not_overflows` | `Store.Apply` |
+| Past the cap, only the least recently updated record goes | `overflow_evicts_oldest` | `Store.Apply` |
+| `clear` removes the record and everything beneath it | `mem_clear` | `Store.Apply` |
+| `clear` without an id removes every record | `clear_root` | `Store.Apply` |
+| Process exit and a new prompt drop `working` and `blocked` | `mem_endActive` | `Store.EndActive` |
+| A full reset removes every record | `reset_entries` | `Store.Reset` |
+| `app` comes from the nearest ancestor that has one | `app_eq_some_iff` | `Store.Records` |
+
+## Choices where the specification is silent
+
+- The root record is an ancestor of every other record, so `app` is inherited from it.
+- `idle` records survive process exit and a new prompt. The specification says a terminal MAY drop them.
+
+## Not covered
+
+- `Parse`, `Encode`, `IsQuery`, `ParseReply` and `Support.Encode`
+- `Detect`, which depends on the operating system
+- The order of `Store.Records`, which is compared with the model but is not part of the specification

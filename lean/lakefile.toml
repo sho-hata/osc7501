@@ -1,0 +1,9 @@
+name = "osc7501"
+defaultTargets = ["Osc7501", "oracle"]
+
+[[lean_lib]]
+name = "Osc7501"
+
+[[lean_exe]]
+name = "oracle"
+root = "Main"
