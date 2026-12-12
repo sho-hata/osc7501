@@ -31,14 +31,23 @@ theorems to it.
 | Process exit and a new prompt drop `working` and `blocked` | `mem_endActive` | `Store.EndActive` |
 | A full reset removes every record | `reset_entries` | `Store.Reset` |
 | `app` comes from the nearest ancestor that has one | `app_eq_some_iff` | `Store.Records` |
+| The last value of a repeated key wins | `lastValue_eq_some` | `Parse` |
+| Malformed pairs and unknown keys change nothing | `parse_ignores` | `Parse` |
+| A report over a limit is discarded whole | `parse_discards` | `Parse` |
+| A malformed `id` never falls back to the root | `parse_target` | `Parse` |
+| `kind` only with `blocked`; `progress` is 0 to 100, only with `working` or `blocked`; `app` inside its set | `parse_content` | `Parse` |
+| An `app` outside its set is absent | `parse_app_outside_set` | `Parse` |
 
 ## Choices where the specification is silent
 
+- Those for `Parse` are listed at the top of `Osc7501/Parse.lean`.
 - The root record is an ancestor of every other record, so `app` is inherited from it.
 - `idle` records survive process exit and a new prompt. The specification says a terminal MAY drop them.
 
 ## Not covered
 
-- `Parse`, `Encode`, `IsQuery`, `ParseReply` and `Support.Encode`
+- Base64 in `Parse`: decoding, the decoded limits, UTF-8 and control characters. The test only sends text that decodes.
+- The other keys of a `clear` report, which the test does not compare
+- `Encode`, `IsQuery`, `ParseReply` and `Support.Encode`
 - `Detect`, which depends on the operating system
 - The order of `Store.Records`, which is compared with the model but is not part of the specification

@@ -1,4 +1,4 @@
-import Osc7501.Store
+import Osc7501.Parse
 
 /-!
 Runs the model for the Go differential test. Each input line is a command and
@@ -10,6 +10,7 @@ gets one output line. Byte strings are in hex, `-` is the empty one.
     set STATE ID KIND PROGRESS APP TITLE MSG -> RECORDS
     clear ID            -> RECORDS
     end | reset         -> RECORDS
+    parse PARAMS        -> discard | clear ID | set ID,STATE,KIND,PROGRESS,APP,TITLE,MSG
 
 RECORDS is sorted by id, one `ID,STATE,KIND,PROGRESS,APP,TITLE,MSG;` per record.
 -/
@@ -57,13 +58,19 @@ def bytesLE : Bytes → Bytes → Bool
   | _ :: _, [] => false
   | a :: r, b :: t => a < b || (a == b && bytesLE r t)
 
+def fields (id : Path) (c : Content) (app : Option Bytes) : String :=
+  ",".intercalate [toHex (join id), nameOf states c.state, nameOf kinds c.kind,
+    (c.progress.map toString).getD "-", toHex (app.getD []),
+    toHex (c.title.getD []), toHex (c.msg.getD [])]
+
+def renderReport : Option Report → String
+  | none => "discard"
+  | some (.clear id) => "clear " ++ toHex (join id)
+  | some (.set id c) => "set " ++ fields id c c.app
+
 def render (s : Store) : String :=
   let es := (s.entries.map fun e => (join e.id, e)).mergeSort fun a b => bytesLE a.1 b.1
-  String.join <| es.map fun (id, e) =>
-    let c := e.content
-    ",".intercalate [toHex id, nameOf states c.state, nameOf kinds c.kind,
-      (c.progress.map toString).getD "-", toHex ((s.app e.id).getD []),
-      toHex (c.title.getD []), toHex (c.msg.getD [])] ++ ";"
+  String.join <| es.map fun (_, e) => fields e.id e.content (s.app e.id) ++ ";"
 
 def bit (b : Bool) : String := if b then "1" else "0"
 
@@ -79,6 +86,7 @@ def step (s : Store) (line : String) : Option (Store × String) := do
       { state := ← states.lookup st, kind := ← kinds.lookup k, progress,
         app := ← text app, title := ← text title, msg := ← text msg }
   | ["clear", id] => return upd (s.apply (.clear (← ofId id)))
+  | ["parse", p] => return (s, renderReport (Parse.parse (← ofHex p)))
   | ["end"] => return upd s.endActive
   | ["reset"] => return upd s.reset
   | _ => none

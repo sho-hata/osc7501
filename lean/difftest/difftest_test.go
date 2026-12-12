@@ -7,6 +7,7 @@ package difftest
 
 import (
 	"bufio"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"io"
@@ -256,4 +257,128 @@ func TestStoreDefaultCap(t *testing.T) {
 			t.Fatalf("after %d reports\n   go %s\nmodel %s", i+1, got, want)
 		}
 	}
+}
+
+// encoded returns base64 of plain ASCII text, so that it always decodes to
+// text the specification allows. The model does not decode base64 yet, so
+// limit+1 is left out: 2049 bytes of msg fit the encoded limit without padding
+// and only break the decoded one.
+func encoded(r *rand.Rand, limit int) string {
+	n := pick(r, 0, 1, 2, 3, 4, r.Intn(limit), limit-1, limit, r.Intn(limit), pick(r, 5, 6, limit+2, limit+3))
+	e := pick(r, base64.StdEncoding, base64.RawStdEncoding)
+	return e.EncodeToString([]byte(strings.Repeat("x", n)))
+}
+
+// params returns the body of a report, mostly well formed, with the mistakes
+// the specification has a rule for.
+func params(r *rand.Rand) string {
+	text := false
+	fields := []string{"state=" + pick(r, "idle", "working", "done", "blocked", "error")}
+	for range r.Intn(7) {
+		k := pick(r, "state", "state", "id", "id", "kind", "kind", "progress", "progress", "app", "app", "app",
+			"title", "msg", "color", strings.Repeat("k", pick(r, 1, 15, 16, 16, 17)), "State", "", "id2")
+		var v string
+		switch k {
+		case "state":
+			v = pick(r, "idle", "working", "working", "working", "done", "blocked", "blocked", "blocked", "error", "clear",
+				pick(r, "working", "blocked", "paused", "Done", ""))
+		case "id":
+			v = pick(r, "a/"+smallID(r), "a", "b/c", "a.b/aa", "0", wildID(r))
+			v = strings.NewReplacer(":", ".").Replace(v)
+		case "kind":
+			v = pick(r, "permission", "question", "auth", "sudo", "")
+		case "progress":
+			v = pick(r, fmt.Sprint(r.Intn(130)), "100", "101", "007", "0007", "-1", "+5", "5.5", "", "x")
+		case "app":
+			v = pick(r, "cargo", "my-app_1.0+x", "", strings.Repeat("a", pick(r, 31, 32, 32, 33)), "a/b", "a=b",
+				string([]byte{'a', byte(r.Intn(256))}))
+		case "title", "msg":
+			v = encoded(r, map[string]int{"title": 192, "msg": 2048}[k])
+			text = text || v != ""
+		default:
+			v = pick(r, "", "1", "a=b", "@")
+		}
+		f := k + pick(r, "=", "=", "=", "=", "=", "=", "=", " = ", "\t=", "= ", "", "==") + v
+		if k == "title" || k == "msg" { // "title==" would add a "=" to the base64
+			f = k + "=" + v
+		}
+		fields = append(fields, pick(r, "", "", "", " ", "\t")+f)
+	}
+	r.Shuffle(len(fields), func(i, j int) { fields[i], fields[j] = fields[j], fields[i] })
+	s := []byte(strings.Join(fields, ":"))
+	// Changing a byte could break the base64, which the model would not see.
+	if !text && len(s) > 0 && r.Intn(4) == 0 {
+		s[r.Intn(len(s))] = byte(r.Intn(256))
+	}
+	return string(s)
+}
+
+func renderReport(t *testing.T, r osc7501.Report, err error) string {
+	t.Helper()
+	if err != nil {
+		return "discard"
+	}
+	if r.State == osc7501.Clear {
+		return "clear " + enc(string(r.ID))
+	}
+	return fmt.Sprintf("set %s,%s,%s,%s,%s,%s,%s", enc(string(r.ID)), r.State, orDash(string(r.Kind)),
+		percent(r.Progress), enc(r.App), enc(r.Title), enc(r.Msg))
+}
+
+// decodeModel decodes the base64 that the model leaves in title and msg.
+func decodeModel(t *testing.T, s string) string {
+	t.Helper()
+	f := strings.Split(s, ",")
+	if len(f) != 7 {
+		return s
+	}
+	for i := 5; i < 7; i++ {
+		if f[i] == "-" {
+			continue
+		}
+		v, err := hex.DecodeString(f[i])
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := base64.RawStdEncoding.DecodeString(strings.TrimRight(string(v), "="))
+		if err != nil {
+			t.Fatalf("the generator made a value that is not base64: %q", v)
+		}
+		f[i] = enc(string(b))
+	}
+	return strings.Join(f, ",")
+}
+
+func TestParse(t *testing.T) {
+	o := start(t)
+	r := rand.New(rand.NewSource(4))
+	kinds, failures := map[string]int{}, 0
+	check := func(in string) {
+		rep, err := osc7501.Parse([]byte(in))
+		got := renderReport(t, rep, err)
+		want := decodeModel(t, o.ask(t, "parse %s", enc(in)))
+		word, _, _ := strings.Cut(want, " ")
+		kinds[word]++
+		if got != want {
+			if failures++; failures <= 10 {
+				t.Errorf("Parse(%.200q)\n   go %.200s\nmodel %.200s", in, got, want)
+			}
+		}
+	}
+	for c := range 256 { // every byte in every kind of value, and in a key
+		for _, f := range []string{"state=done:app=a%sb", "state=done:id=a%sb", "state=done:x%s=1:app=z",
+			"state=done:app=z:app=%s", "state=working:progress=1%s", "state=do%sne"} {
+			check(fmt.Sprintf(f, string([]byte{byte(c)})))
+		}
+	}
+	for n := 4080; n <= 4096; n++ { // the limit on the whole sequence
+		check("state=done:x=" + strings.Repeat("a", n-len("state=done:x=")))
+	}
+	for range 8000 {
+		check(params(r))
+	}
+	if failures > 10 {
+		t.Errorf("%d mismatches in total", failures)
+	}
+	t.Logf("%v", kinds)
 }

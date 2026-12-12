@@ -1,3 +1,5 @@
+import Osc7501.Bytes
+
 /-!
 # Record ids
 
@@ -10,8 +12,6 @@ at most 128 bytes in total and 8 levels deep. No id addresses the root record.
 -/
 
 namespace Osc7501
-
-abbrev Bytes := List UInt8
 
 /-- An id as its segments. `[]` is the root record. -/
 abbrev Path := List Bytes
@@ -46,13 +46,7 @@ def IsId (s : Bytes) (p : Path) : Prop :=
 
 /-! ## Executable model -/
 
-def splitSlash : Bytes → Path
-  | [] => [[]]
-  | c :: cs =>
-    if c = slash then [] :: splitSlash cs
-    else match splitSlash cs with
-      | [] => [[c]]
-      | s :: ss => (c :: s) :: ss
+def splitSlash (s : Bytes) : Path := splitOn slash s
 
 /-- Parses a non-root id. -/
 def parseId (s : Bytes) : Option Path :=
@@ -65,14 +59,7 @@ def containsBytes (a b : Bytes) : Bool :=
 
 /-! ## Proofs -/
 
-theorem splitSlash_ne_nil (s : Bytes) : splitSlash s ≠ [] := by
-  cases s with
-  | nil => simp [splitSlash]
-  | cons c cs =>
-    simp only [splitSlash]
-    split
-    · simp
-    · split <;> simp
+theorem splitSlash_ne_nil (s : Bytes) : splitSlash s ≠ [] := splitOn_ne_nil _ s
 
 theorem join_cons (s : Bytes) {p : Path} (h : p ≠ []) :
     join (s :: p) = s ++ slash :: join p := by
@@ -84,11 +71,12 @@ theorem join_splitSlash (s : Bytes) : join (splitSlash s) = s := by
   induction s with
   | nil => rfl
   | cons c cs ih =>
-    simp only [splitSlash]
+    simp only [splitSlash] at ih
+    simp only [splitSlash, splitOn]
     split
-    · next h => rw [join_cons _ (splitSlash_ne_nil cs), ih, h]; rfl
+    · next h => rw [join_cons _ (splitOn_ne_nil _ cs), ih, h]; rfl
     · split
-      · next h => exact absurd h (splitSlash_ne_nil cs)
+      · next h => exact absurd h (splitOn_ne_nil _ cs)
       · next t ts h =>
         rw [h] at ih
         cases ts with
@@ -96,24 +84,10 @@ theorem join_splitSlash (s : Bytes) : join (splitSlash s) = s := by
         | cons => simpa [join] using ih
 
 theorem splitSlash_append (x t : Bytes) :
-    splitSlash (x ++ slash :: t) = splitSlash x ++ splitSlash t := by
-  induction x with
-  | nil => simp [splitSlash]
-  | cons c cs ih =>
-    simp only [List.cons_append, splitSlash]
-    split
-    · simp [ih]
-    · rw [ih]
-      cases h : splitSlash cs with
-      | nil => exact absurd h (splitSlash_ne_nil cs)
-      | cons => simp
+    splitSlash (x ++ slash :: t) = splitSlash x ++ splitSlash t := splitOn_append _ x t
 
-theorem splitSlash_segment {s : Bytes} (h : slash ∉ s) : splitSlash s = [s] := by
-  induction s with
-  | nil => rfl
-  | cons c cs ih =>
-    simp only [List.mem_cons, not_or] at h
-    simp [splitSlash, ih h.2, Ne.symm h.1]
+theorem splitSlash_segment {s : Bytes} (h : slash ∉ s) : splitSlash s = [s] :=
+  splitOn_of_not_mem h
 
 theorem splitSlash_join {p : Path} (hne : p ≠ []) (h : ∀ seg ∈ p, slash ∉ seg) :
     splitSlash (join p) = p := by
