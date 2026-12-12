@@ -99,6 +99,33 @@ theorem decodeText_isText {max : Nat} {v t : Bytes} (h : decodeText max v = some
     IsText max t :=
   (checkText_iff max t).1 (Option.filter_eq_some_iff.1 h).2
 
+/-- Only the empty value decodes to the empty text. -/
+theorem decodeText_ne_nil {max : Nat} {v : Bytes} (hv : v ≠ []) : decodeText max v ≠ some [] := by
+  intro h
+  have hd := (Option.filter_eq_some_iff.1 h).1
+  simp only [decodeBase64, Option.bind_eq_bind, Option.bind_eq_some_iff] at hd
+  obtain ⟨l, hl, hj⟩ := hd
+  have hl0 : l = [] := by
+    unfold joinSextets at hj
+    split at hj <;> simp_all [Option.bind_eq_some_iff]
+  subst hl0
+  have hu : unpad v = [] := by
+    cases hu : unpad v with
+    | nil => rfl
+    | cons c r => rw [hu] at hl; simp [List.mapM_cons, Option.bind_eq_some_iff] at hl
+  unfold unpad at hu
+  split at hu
+  · next hm =>
+    split at hu
+    · next r hr =>
+      have := congrArg List.length hr
+      simp at hu; subst hu; simp at this; omega
+    · next r _ hr =>
+      have := congrArg List.length hr
+      simp at hu; subst hu; simp at this; omega
+    · exact hv hu
+  · exact hv hu
+
 /-! RFC 4648, section 10, with and without padding, and the choices above. -/
 
 private def b (s : String) : Bytes := s.toList.map (·.toNat.toUInt8)

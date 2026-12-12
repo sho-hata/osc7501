@@ -1,6 +1,10 @@
 name = "osc7501"
 defaultTargets = ["Osc7501", "oracle"]
 
+# A misspelled name in a theorem is an error, not a new variable.
+[leanOptions]
+autoImplicit = false
+
 [[lean_lib]]
 name = "Osc7501"
 

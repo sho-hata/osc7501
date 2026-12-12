@@ -1,4 +1,4 @@
-import Osc7501.Parse
+import Osc7501.Encode
 
 /-!
 Runs the model for the Go differential test. Each input line is a command and
@@ -10,6 +10,7 @@ gets one output line. Byte strings are in hex, `-` is the empty one.
     set STATE ID KIND PROGRESS APP TITLE MSG -> RECORDS
     clear ID            -> RECORDS
     end | reset         -> RECORDS
+    encode clear ID | encode STATE ID KIND PROGRESS APP TITLE MSG -> reject | SEQUENCE
     parse PARAMS        -> discard | clear ID | set ID,STATE,KIND,PROGRESS,APP,TITLE,MSG
 
 RECORDS is sorted by id, one `ID,STATE,KIND,PROGRESS,APP,TITLE,MSG;` per record.
@@ -74,6 +75,17 @@ def render (s : Store) : String :=
 
 def bit (b : Bool) : String := if b then "1" else "0"
 
+def content (st k p app title msg : String) : Option Content := do
+  let progress ← if p = "-" then some none else p.toNat?.map some
+  return { state := ← states.lookup st, kind := ← kinds.lookup k, progress,
+           app := ← text app, title := ← text title, msg := ← text msg }
+
+/-- An id outside the grammar has no path, so it is rejected here. -/
+def encodeLine (id : String) (report : Path → Report) : String :=
+  match (ofId id).bind fun p => Parse.encode (report p) with
+  | none => "reject"
+  | some b => toHex b
+
 def step (s : Store) (line : String) : Option (Store × String) := do
   let upd (s : Store) := (s, render s)
   match line.splitOn " " with
@@ -81,11 +93,12 @@ def step (s : Store) (line : String) : Option (Store × String) := do
   | ["contains", a, b] => return (s, bit (containsBytes (← ofHex a) (← ofHex b)))
   | ["new", n] => return upd (Store.new (← n.toNat?))
   | ["set", st, id, k, p, app, title, msg] =>
-    let progress ← if p = "-" then some none else p.toNat?.map some
-    return upd <| s.apply <| .set (← ofId id)
-      { state := ← states.lookup st, kind := ← kinds.lookup k, progress,
-        app := ← text app, title := ← text title, msg := ← text msg }
+    return upd <| s.apply <| .set (← ofId id) (← content st k p app title msg)
   | ["clear", id] => return upd (s.apply (.clear (← ofId id)))
+  | ["encode", "clear", id] => return (s, encodeLine id .clear)
+  | ["encode", st, id, k, p, app, title, msg] =>
+    let c ← content st k p app title msg
+    return (s, encodeLine id (.set · c))
   | ["parse", p] => return (s, renderReport (Parse.parse (← ofHex p)))
   | ["end"] => return upd s.endActive
   | ["reset"] => return upd s.reset

@@ -2,6 +2,7 @@ import Lean
 import Osc7501.Id
 import Osc7501.Store
 import Osc7501.Parse
+import Osc7501.Encode
 
 /-!
 The build fails here if a theorem below depends on `sorry` or on any axiom
@@ -23,3 +24,4 @@ open Osc7501 Store Parse
   mem_clear clear_root mem_endActive reset_entries app_eq_some_iff
   lastValue_eq_some parse_ignores parse_discards parse_target parse_content
   parse_app_outside_set checkText_iff parse_text parse_discards_text
+  decode_encodeBase64 encode_length parse_encode encode_of_parse

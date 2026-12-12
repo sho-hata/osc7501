@@ -7,6 +7,7 @@ package difftest
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
@@ -379,4 +380,80 @@ func TestParse(t *testing.T) {
 		t.Errorf("%d mismatches in total", failures)
 	}
 	t.Logf("%v", kinds)
+}
+
+func TestEncode(t *testing.T) {
+	o := start(t)
+	r := rand.New(rand.NewSource(5))
+	sent, rejected, longest := 0, 0, 0
+	check := func(rep osc7501.Report) {
+		seq, err := osc7501.Encode(rep)
+		got := "reject"
+		if err == nil {
+			got = enc(string(seq))
+			sent++
+			longest = max(longest, len(seq))
+			p := bytes.TrimSuffix(bytes.TrimPrefix(seq, []byte("\x1b]7501;")), []byte("\x1b\\"))
+			if back, err := osc7501.Parse(p); err != nil || back != rep {
+				t.Errorf("Parse(Encode(%#v)) = %#v, %v", rep, back, err)
+			}
+		} else {
+			rejected++
+		}
+		var want string
+		if rep.State == osc7501.Clear {
+			if rep != (osc7501.Report{State: osc7501.Clear, ID: rep.ID}) {
+				return // the model has no other keys on a clear
+			}
+			want = o.ask(t, "encode clear %s", enc(string(rep.ID)))
+		} else {
+			want = o.ask(t, "encode %s %s %s %s %s %s %s", rep.State, enc(string(rep.ID)), orDash(string(rep.Kind)),
+				percent(rep.Progress), enc(rep.App), enc(rep.Title), enc(rep.Msg))
+		}
+		if got != want {
+			t.Errorf("Encode(%#v)\n   go %.300s\nmodel %.300s", rep, got, want)
+		}
+	}
+	states := []osc7501.State{osc7501.Idle, osc7501.Working, osc7501.Done, osc7501.Blocked, osc7501.Error}
+	for _, s := range states {
+		check(osc7501.Report{State: s, Kind: osc7501.Auth})
+		for n := range 101 {
+			check(osc7501.Report{State: s, Progress: osc7501.Percent(n)})
+		}
+	}
+	for c := range 256 {
+		check(osc7501.Report{State: osc7501.Done, App: string([]byte{byte(c)})})
+		check(osc7501.Report{State: osc7501.Done, Title: string([]byte{'a', byte(c), 0xbf})})
+	}
+	seg := strings.Repeat("a", 32)
+	check(osc7501.Report{ // the largest report
+		State: osc7501.Blocked, ID: osc7501.ID(strings.Join([]string{seg, seg, seg, seg[:29]}, "/")),
+		Kind: osc7501.Permission, Progress: osc7501.Percent(100), App: seg,
+		Title: strings.Repeat("x", osc7501.MaxTitleDecoded), Msg: strings.Repeat("x", osc7501.MaxMsgDecoded),
+	})
+	if longest != 3220 {
+		t.Errorf("the largest report is %d bytes, proved to be at most 3220", longest)
+	}
+	for range 8000 {
+		title, _ := base64.RawStdEncoding.DecodeString(strings.TrimRight(encoded(r, 192), "="))
+		msg, _ := base64.RawStdEncoding.DecodeString(strings.TrimRight(encoded(r, 2048), "="))
+		rep := osc7501.Report{
+			State: pick(r, append(states, osc7501.Blocked, osc7501.Blocked, osc7501.Working, osc7501.Clear)...),
+			ID:    osc7501.ID(pick(r, "", smallID(r), smallID(r), smallID(r), wildID(r))),
+			App:   pick(r, "", "cargo", "my-app_1.0+x", "a/b", strings.Repeat("a", pick(r, 31, 32, 33))),
+			Title: pick(r, "", string(title)),
+			Msg:   pick(r, "", "", string(msg)),
+		}
+		if rep.State == osc7501.Blocked || r.Intn(20) == 0 {
+			rep.Kind = pick(r, "", osc7501.Permission, osc7501.Question, osc7501.Auth)
+		}
+		if rep.State == osc7501.Blocked || rep.State == osc7501.Working || r.Intn(20) == 0 {
+			rep.Progress = pick(r, osc7501.Progress{}, osc7501.Percent(r.Intn(101)))
+		}
+		if rep.State == osc7501.Clear && r.Intn(2) == 0 {
+			rep = osc7501.Report{State: rep.State, ID: rep.ID}
+		}
+		check(rep)
+	}
+	t.Logf("%d sent, %d rejected", sent, rejected)
 }

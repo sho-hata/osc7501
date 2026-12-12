@@ -39,17 +39,21 @@ theorems to it.
 | An `app` outside its set is absent | `parse_app_outside_set` | `Parse` |
 | `title` and `msg` are UTF-8 without control characters, up to 192 and 2048 bytes | `checkText_iff`, `parse_text` | `Parse` |
 | Bad base64 or text with a control character discards the report whole | `parse_discards_text` | `Parse` |
+| What `Encode` writes, `Parse` reads back exactly | `parse_encode` | `Encode`, `Parse` |
+| Every report that `Parse` can return can be encoded | `encode_of_parse` | `Encode` |
+| "The largest legal report is under 3300" (it is at most 3220) | `encode_length` | `Encode` |
+| Base64 decoding inverts encoding | `decode_encodeBase64` | `Encode`, `Parse` |
 
 ## Choices where the specification is silent
 
-- Those for `Parse` are listed at the top of `Osc7501/Parse.lean` and `Osc7501/Text.lean`.
+- Those for `Parse` are listed at the top of `Osc7501/Parse.lean` and `Osc7501/Text.lean`,
+  and those for `Encode` at the top of `Osc7501/Encode.lean`.
 - The root record is an ancestor of every other record, so `app` is inherited from it.
 - `idle` records survive process exit and a new prompt. The specification says a terminal MAY drop them.
 
 ## Not covered
 
-- A proof that the base64 decoder inverts an encoder. It is checked against the RFC 4648 vectors and Go's `encoding/base64`.
-- The other keys of a `clear` report, which the test does not compare
-- `Encode`, `IsQuery`, `ParseReply` and `Support.Encode`
+- The other keys of a `clear` report, which the model drops. The test checks that Go reads back the ones it writes.
+- `IsQuery`, `ParseReply` and `Support.Encode`
 - `Detect`, which depends on the operating system
 - The order of `Store.Records`, which is compared with the model but is not part of the specification
