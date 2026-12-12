@@ -37,7 +37,7 @@ func Encode(r Report) ([]byte, error) {
 	if hasProgress && !r.State.takesProgress() {
 		return nil, fmt.Errorf("%w: progress is only valid with state=working or state=blocked", ErrInvalid)
 	}
-	if len(r.App) > MaxApp || !isValue(r.App) {
+	if r.App != "" && !isApp(r.App) {
 		return nil, fmt.Errorf("%w: app %q", ErrInvalid, r.App)
 	}
 	if err := checkText("title", r.Title, MaxTitleDecoded); err != nil {
@@ -108,6 +108,20 @@ func checkText(key, s string, maxDecoded int) error {
 func isValue[T string | []byte](v T) bool {
 	for i := 0; i < len(v); i++ {
 		if !isValueByte(v[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// isApp reports whether v matches the app set, [A-Za-z0-9_.+-]{1,32}. It is
+// narrower than the value set, which also has "/", "," and "=".
+func isApp[T string | []byte](v T) bool {
+	if len(v) == 0 || len(v) > MaxApp {
+		return false
+	}
+	for i := 0; i < len(v); i++ {
+		if !isSegmentByte(v[i]) {
 			return false
 		}
 	}

@@ -19,8 +19,9 @@ func IsQuery(params []byte) bool {
 //
 // A malformed pair or an unknown key is skipped, and a repeated key keeps
 // its last value. Kind outside state=blocked, progress outside
-// state=working or state=blocked, an unknown kind and a progress that is
-// not an integer from 0 to 100 are treated as absent.
+// state=working or state=blocked, an unknown kind, a progress that is not an
+// integer from 0 to 100 and an app with characters outside its set are
+// treated as absent.
 //
 // The whole report is discarded, with an error wrapping [ErrInvalid], when
 // state is missing or unknown, id does not match the grammar, a limit is
@@ -71,7 +72,10 @@ func Parse(params []byte) (Report, error) {
 			if len(v) > MaxApp {
 				return Report{}, fmt.Errorf("%w: app exceeds %d bytes", ErrInvalid, MaxApp)
 			}
-			r.App = string(v)
+			r.App = ""
+			if isApp(v) {
+				r.App = string(v)
+			}
 		case "title":
 			if len(v) > MaxTitleEncoded {
 				return Report{}, fmt.Errorf("%w: title exceeds %d encoded bytes", ErrInvalid, MaxTitleEncoded)
